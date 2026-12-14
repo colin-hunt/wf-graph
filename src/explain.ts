@@ -33,11 +33,38 @@ export function explainJobErrors(yamlText: string, schema: Schema): string[] {
       if (job.type != null) lines.push(`${id}: unknown type "${job.type}"`);
       continue;
     }
-    const validate = ajv.compile(variant);
+    const narrowed = narrowParams(variant, job);
+    const validate = ajv.compile(narrowed);
     if (validate(job)) continue;
-    for (const e of simplify(validate.errors ?? [])) lines.push(`${id}: ${describe(e, job, variant)}`);
+    for (const e of simplify(validate.errors ?? [])) lines.push(`${id}: ${describe(e, job, narrowed)}`);
   }
   return [...new Set(lines)];
+}
+
+/**
+ * `params` can be a (nested) oneOf, for example one branch per platform and
+ * builder. Validating against all branches reports every branch's errors, so
+ * pick the one branch the job's `const` keys (platform, builder) point to.
+ * With no match, use the first branch.
+ */
+function narrowParams(variant: Schema, job: any): Schema {
+  const params = variant.properties?.params;
+  if (!params || typeof job.params !== 'object' || job.params === null) return variant;
+  return { ...variant, properties: { ...variant.properties, params: narrow(params, job.params) } };
+}
+
+function narrow(schema: Schema, value: any): Schema {
+  const branches: Schema[] | undefined = schema.oneOf ?? schema.anyOf;
+  if (!branches?.length) return schema;
+  const matching = branches.filter((b) =>
+    Object.entries<any>(b.properties ?? {}).every(([k, v]) => v?.const === undefined || value[k] === undefined || value[k] === v.const)
+    && (!(b.oneOf ?? b.anyOf) || hasMatch(b, value)));
+  return narrow((matching.length ? matching : branches)[0], value);
+}
+
+function hasMatch(schema: Schema, value: any): boolean {
+  return (schema.oneOf ?? schema.anyOf ?? []).some((b: Schema) =>
+    Object.entries<any>(b.properties ?? {}).every(([k, v]) => v?.const === undefined || value[k] === undefined || value[k] === v.const));
 }
 
 /** Drops the "must match a schema in anyOf" wrappers when a more specific error exists. */
